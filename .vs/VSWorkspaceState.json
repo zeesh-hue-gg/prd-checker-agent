@@ -1,0 +1,11 @@
+{
+  "ExpandedNodes": [
+    "",
+    "\\.streamlit",
+    "\\app",
+    "\\samples",
+    "\\tests"
+  ],
+  "SelectedNode": "\\app\\fx.py",
+  "PreviewInSolutionExplorer": false
+}

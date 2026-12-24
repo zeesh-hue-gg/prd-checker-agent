@@ -1,0 +1,684 @@
+import html
+import json
+import math
+import os
+
+import streamlit as st
+from dotenv import load_dotenv
+
+from agent import (
+    DEFAULT_MODELS,
+    MODEL_ENV,
+    READY_MIN,
+    REFINE_MIN,
+    SCORE_KEYS,
+    VALIDATION_KEYS,
+    VERIFICATION_KEYS,
+    assess_prd,
+    get_model,
+)
+
+load_dotenv()
+
+st.set_page_config(
+    page_title="PRISM · PRD Assessment",
+    page_icon="◭",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+INK, MUTED, LINE = "#1B2430", "#6B7280", "#E3DFD4"
+TEAL, OCHRE = "#1F5C6B", "#B7791F"
+GOOD, WARN, BAD = "#2F7D5B", "#B7791F", "#B3412E"
+SEV_COLOR = {"critical": "#9B1C1C", "high": "#C2410C", "medium": "#B7791F", "low": "#4D7C0F"}
+SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+SHORT = {
+    "problem_clarity": "Problem",
+    "customer_alignment": "Customer",
+    "business_value": "Value",
+    "completeness": "Complete",
+    "requirements_clarity": "Reqs",
+    "acceptance_criteria": "Accept.",
+    "metrics_quality": "Metrics",
+    "consistency": "Consistent",
+    "delivery_readiness": "Delivery",
+}
+
+# ───────────────────────────── styling ─────────────────────────────
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap');
+:root{--ink:#1B2430;--paper:#F6F4EE;--line:#E3DFD4;--muted:#6B7280;--teal:#1F5C6B;--ochre:#B7791F;
+--serif:'Fraunces',Georgia,serif;--sans:'Inter',system-ui,sans-serif;--mono:'JetBrains Mono',ui-monospace,monospace;}
+.stApp{background:var(--paper);color:var(--ink);font-family:var(--sans);}
+#MainMenu,footer,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none!important;}
+header[data-testid="stHeader"]{background:transparent;}
+.block-container{max-width:1160px;padding:1.2rem 2rem 4rem;}
+.stMarkdown,.stMarkdown p,label,label p,[data-testid="stWidgetLabel"] p{color:var(--ink);font-family:var(--sans);}
+
+/* masthead + hero */
+.mast{display:flex;justify-content:space-between;align-items:center;padding-bottom:14px;border-bottom:1px solid var(--ink);}
+.brand{display:flex;align-items:center;gap:10px;}
+.wordmark{font-weight:700;letter-spacing:.3em;font-size:.88rem;}
+.mast-r{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.16em;}
+.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center;padding:44px 0 14px;}
+.eyebrow{font-size:.7rem;text-transform:uppercase;letter-spacing:.18em;color:var(--teal);font-weight:600;}
+.stApp .hero h1{font-family:var(--serif);font-weight:500;font-size:3.05rem;line-height:1.07;letter-spacing:-.02em;margin:10px 0 16px;padding:0;color:var(--ink);}
+.stApp .hero h1 em{font-style:italic;color:var(--teal);}
+.hero p{color:#4B5563;line-height:1.7;font-size:1.02rem;max-width:560px;margin:0;}
+
+/* section headings */
+.sec{display:flex;align-items:center;gap:14px;margin:34px 0 16px;}
+.sec-no{font-family:var(--mono);font-size:.78rem;color:var(--teal);}
+.sec-t{font-family:var(--serif);font-size:1.5rem;font-weight:500;letter-spacing:-.01em;}
+.sec .rule{flex:1;height:1px;background:var(--line);}
+.sec-n{font-size:.78rem;color:var(--muted);}
+
+/* panels */
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin-bottom:16px;}
+.panel-t{font-size:.68rem;text-transform:uppercase;letter-spacing:.16em;color:var(--muted);font-weight:600;margin-bottom:12px;}
+.meta{font-size:.8rem;color:var(--muted);margin-top:6px;}
+[data-testid="stVerticalBlockBorderWrapper"]{border-color:var(--line)!important;background:#fff;border-radius:12px;}
+.keyrow{display:flex;justify-content:space-between;align-items:center;font-size:.86rem;padding:6px 0;border-top:1px solid var(--line);}
+.keyrow:first-of-type{border-top:0;}
+.keyrow .d{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px;}
+.keyrow span.r{color:var(--muted);font-size:.78rem;}
+
+/* lists */
+.ilist{list-style:none;margin:0;padding:0;counter-reset:n;}
+.ilist li{counter-increment:n;display:flex;gap:14px;padding:11px 0;border-top:1px solid var(--line);line-height:1.5;font-size:.93rem;}
+.ilist li:first-child{border-top:0;padding-top:2px;}
+.ilist li:before{flex:none;min-width:20px;color:var(--teal);}
+.ilist.num li:before{content:counter(n);font-family:var(--serif);font-size:1.35rem;line-height:1.15;}
+.ilist.chk li:before{content:"✓";font-weight:700;}
+.ilist.dot li:before{content:"";width:6px;min-width:6px;height:6px;margin-top:8px;background:var(--teal);border-radius:1px;}
+.ilist.qm li:before{content:"?";font-family:var(--serif);font-weight:600;color:var(--ochre);font-size:1.1rem;}
+.ilist .empty{color:var(--muted);}
+
+/* verdict */
+.verdict{display:grid;grid-template-columns:200px 1fr;gap:34px;background:#fff;border:1px solid var(--line);border-top:4px solid var(--c);border-radius:12px;padding:26px 30px;margin-bottom:16px;}
+.vscore{border-right:1px solid var(--line);padding-right:24px;display:flex;flex-direction:column;justify-content:center;gap:10px;}
+.big{font-family:var(--serif);font-size:4.3rem;line-height:1;letter-spacing:-.03em;color:var(--c);}
+.big small{font-family:var(--sans);font-size:1rem;color:var(--muted);margin-left:6px;letter-spacing:0;}
+.vh{font-family:var(--serif);font-size:1.75rem;font-weight:500;margin:6px 0 10px;letter-spacing:-.01em;}
+.vtext p{margin:0;color:#374151;line-height:1.65;font-size:.98rem;}
+.scale{position:relative;margin-top:26px;}
+.zones{display:flex;height:10px;border-radius:99px;overflow:hidden;gap:2px;}
+.zones i{display:block;}
+.pin{position:absolute;top:-7px;width:2px;height:24px;background:var(--ink);transform:translateX(-1px);}
+.pin:before{content:"";position:absolute;top:-4px;left:-4px;width:10px;height:10px;background:var(--ink);transform:rotate(45deg);}
+.ticks{position:relative;height:18px;margin-top:10px;}
+.ticks span{position:absolute;transform:translateX(-50%);font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums;}
+.ticks span:first-child{transform:none;}
+.ticks span:last-child{transform:translateX(-100%);}
+
+/* kpis */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);background:#fff;border:1px solid var(--line);border-radius:12px;margin-bottom:12px;}
+.kpis.k3{grid-template-columns:repeat(3,1fr);}
+.kpi{padding:16px 22px;border-left:1px solid var(--line);}
+.kpi:first-child{border-left:0;}
+.kpi .k{font-size:.66rem;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600;}
+.kpi .v{font-family:var(--serif);font-size:2rem;line-height:1.15;margin:4px 0 2px;}
+.kpi .s{font-size:.8rem;color:var(--muted);}
+.sevline{margin:4px 0 6px;}
+
+/* pills + segments */
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.73rem;font-weight:600;border:1px solid;white-space:nowrap;margin-right:6px;}
+.segs{display:flex;gap:3px;}
+.seg{flex:1;height:8px;background:#ECE8DD;border-radius:2px;overflow:hidden;}
+.seg i{display:block;height:100%;}
+.ghead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;}
+.ghead b{font-family:var(--serif);font-size:1.2rem;font-weight:500;}
+.ghead span{font-size:.78rem;color:var(--muted);margin-left:10px;}
+.ghead em{font-family:var(--serif);font-style:normal;font-size:1.5rem;}
+.srow{display:grid;grid-template-columns:150px 1fr 38px;gap:14px;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:.9rem;}
+.srow .n{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;}
+
+/* tables */
+.tblwrap{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;margin-bottom:16px;}
+.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:.9rem;}
+.tbl th{background:#FBFAF6;text-transform:uppercase;font-size:.66rem;letter-spacing:.14em;color:var(--muted);text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600;}
+.tbl td{padding:13px 16px;vertical-align:top;border-top:1px solid var(--line);line-height:1.5;}
+.tbl tbody tr:first-child td{border-top:0;}
+
+/* findings */
+details.find{background:#fff;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px;margin-bottom:10px;}
+details.find summary{list-style:none;cursor:pointer;padding:14px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
+details.find summary::-webkit-details-marker{display:none;}
+details.find summary:after{content:"+";margin-left:auto;color:var(--muted);font-size:1.3rem;line-height:1;}
+details.find[open] summary:after{content:"–";}
+.fid{font-family:var(--mono);font-size:.78rem;color:var(--muted);}
+.fcat{font-weight:600;}
+.floc{color:var(--muted);font-size:.85rem;}
+.fbody{padding:2px 18px 18px;border-top:1px solid var(--line);}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-top:14px;}
+.lbl{font-size:.66rem;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:5px;}
+.txt{line-height:1.6;font-size:.92rem;}
+.quote{font-family:var(--serif);font-style:italic;color:#374151;border-left:2px solid var(--line);padding-left:12px;}
+.rw{margin-top:16px;background:#F3F7F6;border:1px solid #D5E3E1;border-left:3px solid var(--teal);padding:12px 16px;border-radius:6px;}
+.rw .txt{font-family:var(--serif);font-size:1rem;}
+.chip{display:inline-block;padding:3px 11px;border:1px solid var(--line);border-radius:6px;font-size:.8rem;margin:0 6px 6px 0;background:#FBFAF6;}
+
+/* steps (empty state) */
+.step{border-top:2px solid var(--ink);padding-top:14px;}
+.step .no{font-family:var(--serif);font-size:2.2rem;color:var(--teal);line-height:1;}
+.step b{display:block;margin:10px 0 4px;font-size:1.02rem;}
+.step span{color:#4B5563;font-size:.9rem;line-height:1.6;}
+.foot{text-align:center;color:var(--muted);font-size:.78rem;margin-top:48px;padding-top:18px;border-top:1px solid var(--line);}
+
+/* streamlit widgets */
+.stTabs [data-baseweb="tab-list"]{gap:26px;}
+.stTabs [data-baseweb="tab"]{padding:10px 0;background:transparent;color:var(--muted);font-weight:500;}
+.stTabs [aria-selected="true"]{color:var(--ink);font-weight:600;}
+.stTabs [data-baseweb="tab-highlight"]{background:var(--ink);height:2px;}
+.stTabs [data-baseweb="tab-border"]{background:var(--line);}
+.stTextArea textarea{background:#fff;border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:.84rem;line-height:1.6;color:var(--ink);}
+.stTextArea textarea:focus{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal);}
+.stTextInput input,div[data-baseweb="select"]>div{background:#fff;border-color:var(--line);color:var(--ink);border-radius:8px;}
+.stButton>button,.stDownloadButton>button{width:100%;border-radius:8px;font-weight:600;font-family:var(--sans);padding:.55rem 1rem;}
+button[data-testid="stBaseButton-primary"],button[kind="primary"]{background:var(--ink);border:1px solid var(--ink);color:#fff;}
+button[data-testid="stBaseButton-primary"]:hover,button[kind="primary"]:hover{background:var(--teal);border-color:var(--teal);color:#fff;}
+button[data-testid="stBaseButton-secondary"],button[kind="secondary"]{background:#fff;border:1px solid var(--line);color:var(--ink);}
+button[data-testid="stBaseButton-secondary"]:hover,button[kind="secondary"]:hover{border-color:var(--ink);color:var(--ink);}
+
+@media (max-width:860px){
+ .hero,.verdict,.fgrid{grid-template-columns:1fr;}
+ .vscore{border-right:0;padding-right:0;}
+ .kpis,.kpis.k3{grid-template-columns:1fr 1fr;}
+ .stApp .hero h1{font-size:2.3rem;}
+}
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+LOGO = (
+    '<svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+    f'<path d="M13 3 L24 22 H2 Z" stroke="{INK}"/><path d="M0 15 H9" stroke="{INK}"/>'
+    f'<path d="M17 14 L26 9" stroke="{TEAL}"/><path d="M17 16 L26 21" stroke="{OCHRE}"/></svg>'
+)
+
+HERO_SVG = (
+    '<svg viewBox="0 0 380 190" width="100%" style="max-width:420px;display:block;margin:auto;font-family:Inter,sans-serif">'
+    f'<path d="M0 100 H118" stroke="{INK}" stroke-width="2.2"/>'
+    f'<polygon points="170,25 250,140 90,140" fill="#fff" stroke="{INK}" stroke-width="1.7" stroke-linejoin="round"/>'
+    f'<path d="M118 100 H222" stroke="{MUTED}" stroke-width="1" stroke-dasharray="3 3"/>'
+    f'<path d="M222 100 L372 58" stroke="{TEAL}" stroke-width="2.4"/>'
+    f'<path d="M222 100 L372 142" stroke="{OCHRE}" stroke-width="2.4"/>'
+    f'<text x="2" y="88" font-size="12" font-weight="600" fill="{INK}">Your PRD</text>'
+    f'<text x="376" y="48" font-size="12" font-weight="600" fill="{TEAL}" text-anchor="end">Verification</text>'
+    f'<text x="376" y="166" font-size="12" font-weight="600" fill="{OCHRE}" text-anchor="end">Validation</text>'
+    "</svg>"
+)
+
+SAMPLE_PRD = """# Problem Statement
+Hostel students at our campus struggle to order meals after 9 PM because the mess closes and nearby vendors do not deliver inside hostel premises.
+
+# Target Personas
+- Hostel resident (18-24), orders late-night food 2-3 times a week
+- Hostel warden, needs visibility of who enters the premises
+- Vendor owner, wants more evening orders
+
+# User Stories
+- As a student, I want to order food from approved vendors so that I get meals delivered to my hostel gate.
+- As a warden, I want to see active delivery requests so that I can control gate access.
+
+# Functional Scope
+Menu browsing, cart and checkout, order tracking, vendor dashboard, easy to use admin panel etc.
+
+# Out of Scope
+Payments via credit card, rider route optimization.
+
+# Success Metrics
+Increase engagement among students. 500 orders in the first month.
+
+# Risks
+Vendors may not adopt the platform.
+"""
+
+
+# ───────────────────────────── helpers ─────────────────────────────
+def esc(x) -> str:
+    s = html.escape(str(x if x is not None else ""))
+    # <br> instead of newlines (blank lines would break the HTML block); &#36; stops $...$ turning into math
+    return s.replace("\r", "").replace("\n", "<br>").replace("$", "&#36;")
+
+
+def fnum(x, default: float = 0.0) -> float:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def html_block(*parts: str) -> None:
+    st.markdown("".join(p.strip() for p in parts), unsafe_allow_html=True)
+
+
+def score_color(s: float) -> str:
+    return GOOD if s >= READY_MIN else WARN if s >= REFINE_MIN else BAD
+
+
+def grade_word(s: float) -> str:
+    return "Strong" if s >= READY_MIN else "Developing" if s >= REFINE_MIN else "At risk"
+
+
+def pill(text: str, color: str) -> str:
+    return f'<span class="pill" style="color:{color};background:{color}14;border-color:{color}55">{esc(text)}</span>'
+
+
+def status_pill(status: str) -> str:
+    s = (status or "").lower()
+    return pill("Present", GOOD) if s == "present" else pill("Partial", WARN) if s == "partial" else pill("Missing", BAD)
+
+
+def align_pill(a: str) -> str:
+    s = (a or "").lower()
+    if "weak" in s or "partial" in s:
+        return pill("Weakly aligned", WARN)
+    return pill("Aligned", GOOD) if s.strip() == "aligned" else pill("Unmapped", BAD)
+
+
+def sec(num: str, title: str, note: str = "") -> str:
+    n = f'<span class="sec-n">{esc(note)}</span>' if note else ""
+    return f'<div class="sec"><span class="sec-no">{num}</span><span class="sec-t">{esc(title)}</span><span class="rule"></span>{n}</div>'
+
+
+def panel(title: str, body: str) -> str:
+    return f'<div class="panel"><div class="panel-t">{esc(title)}</div>{body}</div>'
+
+
+def ilist(items, kind: str) -> str:
+    li = "".join(f"<li><div>{esc(i)}</div></li>" for i in items or []) or '<li class="empty"><div>Nothing returned.</div></li>'
+    return f'<ul class="ilist {kind}">{li}</ul>'
+
+
+def segs(v: float, color: str) -> str:
+    cells = "".join(
+        f'<span class="seg"><i style="width:{max(0.0, min(1.0, v - i)) * 100:.0f}%;background:{color}"></i></span>'
+        for i in range(5)
+    )
+    return f'<div class="segs">{cells}</div>'
+
+
+def kpi(label: str, value: str, sub: str = "", color: str = INK, extra: str = "") -> str:
+    return (
+        f'<div class="kpi"><div class="k">{esc(label)}</div><div class="v" style="color:{color}">{esc(value)}</div>'
+        f'<div class="s">{esc(sub)}</div>{extra}</div>'
+    )
+
+
+def table(heads: list, rows: list) -> str:
+    th = "".join(f"<th>{esc(h)}</th>" for h in heads)
+    tr = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    if not rows:
+        tr = f'<tr><td colspan="{len(heads)}" style="color:{MUTED}">Nothing returned.</td></tr>'
+    return f'<div class="tblwrap"><table class="tbl"><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table></div>'
+
+
+def scale_html(score: float) -> str:
+    pos = lambda v: f"{v / 5 * 100:.2f}%"
+    ticks = "".join(
+        f'<span style="left:{pos(v)}">{lab}</span>'
+        for v, lab in [(0, "0"), (REFINE_MIN, f"{REFINE_MIN}"), (READY_MIN, f"{READY_MIN}"), (5, "5")]
+    )
+    return (
+        '<div class="scale"><div class="zones">'
+        f'<i style="flex:{REFINE_MIN};background:#E9C9C0"></i>'
+        f'<i style="flex:{READY_MIN - REFINE_MIN};background:#EBDDB8"></i>'
+        f'<i style="flex:{5 - READY_MIN};background:#C5DDD0"></i></div>'
+        f'<div class="pin" style="left:{pos(score)}"></div><div class="ticks">{ticks}</div></div>'
+    )
+
+
+def score_group(title: str, sub: str, keys: list, scores: dict) -> str:
+    avg = sum(fnum(scores.get(k)) for k in keys) / len(keys)
+    rows = "".join(
+        f'<div class="srow"><div>{esc(k.replace("_", " ").title())}</div>{segs(fnum(scores.get(k)), score_color(fnum(scores.get(k))))}'
+        f'<div class="n" style="color:{score_color(fnum(scores.get(k)))}">{fnum(scores.get(k)):.1f}</div></div>'
+        for k in keys
+    )
+    return (
+        f'<div class="panel"><div class="ghead"><div><b>{esc(title)}</b><span>{esc(sub)}</span></div>'
+        f'<em style="color:{score_color(avg)}">{avg:.2f}</em></div>{rows}</div>'
+    )
+
+
+def radar_svg(scores: dict) -> str:
+    n, cx, cy, r = len(SCORE_KEYS), 190, 152, 102
+    ang = lambda i: -math.pi / 2 + 2 * math.pi * i / n
+    pt = lambda i, rad: (cx + rad * math.cos(ang(i)), cy + rad * math.sin(ang(i)))
+    poly = lambda rad: " ".join(f"{pt(i, rad)[0]:.1f},{pt(i, rad)[1]:.1f}" for i in range(n))
+    o = ['<svg viewBox="0 0 380 304" width="100%" style="display:block;margin:auto;max-width:440px;font-family:Inter,sans-serif">']
+    for lvl in range(1, 6):
+        o.append(f'<polygon points="{poly(r * lvl / 5)}" fill="none" stroke="#DAD5C7" stroke-width="1"/>')
+    o.append(f'<polygon points="{poly(r * READY_MIN / 5)}" fill="none" stroke="{OCHRE}" stroke-width="1.2" stroke-dasharray="4 3"/>')
+    for i, k in enumerate(SCORE_KEYS):
+        x, y = pt(i, r)
+        o.append(f'<line x1="{cx}" y1="{cy}" x2="{x:.1f}" y2="{y:.1f}" stroke="#E3DFD4"/>')
+        lx, ly = pt(i, r + 18)
+        c = math.cos(ang(i))
+        anchor = "start" if c > 0.3 else "end" if c < -0.3 else "middle"
+        o.append(f'<text x="{lx:.1f}" y="{ly + 4:.1f}" font-size="11" fill="#4B5563" text-anchor="{anchor}">{SHORT[k]}</text>')
+    data = [pt(i, r * max(0.0, min(5.0, fnum(scores.get(k)))) / 5) for i, k in enumerate(SCORE_KEYS)]
+    o.append(
+        f'<polygon points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in data)}" fill="rgba(31,92,107,.16)" stroke="{TEAL}" stroke-width="1.8" stroke-linejoin="round"/>'
+    )
+    for x, y in data:
+        o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.2" fill="{TEAL}" stroke="#fff" stroke-width="1.2"/>')
+    o.append("</svg>")
+    return "".join(o)
+
+
+def finding_html(f: dict) -> str:
+    sev = str(f.get("severity", "medium")).lower()
+    c = SEV_COLOR.get(sev, WARN)
+    opened = " open" if sev in ("critical", "high") else ""
+    rewrite = ""
+    if f.get("suggested_rewrite"):
+        rewrite = f'<div class="rw"><div class="lbl">Suggested wording</div><div class="txt">{esc(f["suggested_rewrite"])}</div></div>'
+    return (
+        f'<details class="find" style="--c:{c}"{opened}><summary>'
+        f'<span class="fid">{esc(f.get("id"))}</span>{pill(sev.title(), c)}'
+        f'<span class="fcat">{esc(f.get("category"))}</span><span class="floc">{esc(f.get("location", "General"))}</span></summary>'
+        '<div class="fbody"><div class="fgrid">'
+        f'<div><div class="lbl">Evidence</div><div class="txt quote">{esc(f.get("evidence"))}</div></div>'
+        f'<div><div class="lbl">Why it matters</div><div class="txt">{esc(f.get("why_it_matters"))}</div></div></div>'
+        f'<div style="margin-top:16px"><div class="lbl">Recommended fix</div><div class="txt">{esc(f.get("recommended_fix"))}</div></div>'
+        f"{rewrite}</div></details>"
+    )
+
+
+def build_markdown_report(report: dict) -> str:
+    overall = fnum(report.get("overall_score"))
+    L = [
+        "# PRISM PRD Assessment",
+        "",
+        f"**Verdict:** {report.get('readiness_verdict', 'N/A')}  ",
+        f"**Overall score:** {overall:.2f} / 5 ({grade_word(overall)})  ",
+        f"**Verification:** {fnum(report.get('verification_score')):.2f} / 5  ",
+        f"**Validation:** {fnum(report.get('validation_score')):.2f} / 5",
+        "",
+        "## Executive summary",
+        report.get("executive_summary", ""),
+        "",
+        "## Dimension scores",
+        "| Dimension | Score | Rating |",
+        "| --- | --- | --- |",
+    ]
+    for k, v in (report.get("dimension_scores") or {}).items():
+        L.append(f"| {k.replace('_', ' ').title()} | {fnum(v):.2f} | {grade_word(fnum(v))} |")
+    L += ["", "## Section checklist", "| Section | Status | Notes |", "| --- | --- | --- |"]
+    for s in report.get("section_checklist") or []:
+        L.append(f"| {s.get('section', '')} | {s.get('status', '')} | {s.get('comment', '')} |")
+    L += ["", "## Feature map", "| Feature | User pain | Objective | Fit |", "| --- | --- | --- | --- |"]
+    for r in report.get("feature_value_map") or []:
+        L.append(f"| {r.get('feature', '')} | {r.get('user_pain', '')} | {r.get('business_objective', '')} | {r.get('assessment', '')} |")
+    L += ["", "## Findings"]
+    for f in report.get("findings") or []:
+        L.append(f"### {f.get('id', '')} · {str(f.get('severity', '')).upper()} · {f.get('category', '')} ({f.get('location', 'General')})")
+        L.append(f"- **Evidence:** {f.get('evidence', '')}")
+        L.append(f"- **Why it matters:** {f.get('why_it_matters', '')}")
+        L.append(f"- **Recommended fix:** {f.get('recommended_fix', '')}")
+        if f.get("suggested_rewrite"):
+            L.append(f"- **Suggested wording:** {f['suggested_rewrite']}")
+        L.append("")
+    for title, key in [
+        ("Quick wins", "quick_wins"),
+        ("Top priorities", "top_priorities"),
+        ("Strengths", "strengths"),
+        ("Assumptions & unknowns", "assumptions_and_unknowns"),
+    ]:
+        L.append(f"## {title}")
+        L += [f"- {i}" for i in report.get(key) or []]
+        L.append("")
+    return "\n".join(L)
+
+
+# ───────────────────────────── masthead + hero ─────────────────────────────
+html_block(
+    f'<div class="mast"><div class="brand">{LOGO}<span class="wordmark">PRISM</span></div>',
+    '<div class="mast-r">PRD Assessment Agent</div></div>',
+)
+html_block(
+    '<div class="hero"><div><div class="eyebrow">Verification &amp; validation</div>',
+    "<h1>Know if your PRD is <em>ready to build.</em></h1>",
+    "<p>PRISM reads a product requirements document through two lenses: verification (is it well built?) and "
+    "validation (is it the right thing to build?). You get a scored, evidence-backed review and wording you can paste straight back in.</p></div>",
+    f"<div>{HERO_SVG}</div></div>",
+)
+
+# ───────────────────────────── 01 · input ─────────────────────────────
+if "prd_text" not in st.session_state:
+    st.session_state["prd_text"] = ""
+
+
+def _load_sample():
+    st.session_state["prd_text"] = SAMPLE_PRD
+
+
+html_block(sec("01", "Submit your document"))
+col_doc, col_set = st.columns([2.1, 1], gap="large")
+
+with col_doc:
+    with st.container(border=True):
+        tab_paste, tab_upload = st.tabs(["Paste text", "Upload file"])
+        with tab_upload:
+            uploaded = st.file_uploader("Upload a PRD (.txt or .md)", type=["txt", "md"], label_visibility="collapsed")
+            if uploaded is not None:
+                sig = (uploaded.name, uploaded.size)
+                if st.session_state.get("_upload_sig") != sig:
+                    st.session_state["prd_text"] = uploaded.getvalue().decode("utf-8", errors="replace")
+                    st.session_state["_upload_sig"] = sig
+                st.success(f"Loaded {uploaded.name}. Open the Paste text tab to review or edit it.")
+        with tab_paste:
+            st.text_area(
+                "PRD",
+                key="prd_text",
+                height=320,
+                label_visibility="collapsed",
+                placeholder="# Problem Statement\n...\n\n# Target Personas\n...",
+            )
+        _p = st.session_state["prd_text"]
+        html_block(f'<div class="meta">{len(_p.split())} words · {len(_p)} characters</div>')
+
+with col_set:
+    with st.container(border=True):
+        html_block('<div class="panel-t">Review setup</div>')
+        provider = st.selectbox("Model provider", ["Gemini", "OpenAI", "Claude"], index=0).lower()
+        model_val = st.text_input("Model name", value=get_model(provider), key=f"model_{provider}")
+        if model_val.strip():
+            os.environ[MODEL_ENV[provider]] = model_val.strip()
+        keys_html = "".join(
+            f'<div class="keyrow"><div><span class="d" style="background:{GOOD if os.getenv(k) else LINE}"></span>{lab}</div>'
+            f'<span class="r">{"Key found" if os.getenv(k) else "No key"}</span></div>'
+            for lab, k in [("Gemini", "GOOGLE_API_KEY"), ("OpenAI", "OPENAI_API_KEY"), ("Claude", "ANTHROPIC_API_KEY")]
+        )
+        html_block(f'<div style="margin:10px 0 14px">{keys_html}</div>')
+        run = st.button("Run assessment", type="primary")
+        st.button("Load sample PRD", on_click=_load_sample)
+
+prd = st.session_state["prd_text"]
+
+if run:
+    if not prd.strip():
+        st.error("Upload or paste a PRD first.")
+    else:
+        try:
+            with st.spinner(f"PRISM is reviewing your PRD with {provider.title()}…"):
+                st.session_state["report"] = assess_prd(prd, provider)
+            st.session_state["meta"] = {
+                "provider": provider.title(),
+                "model": get_model(provider),
+                "words": len(prd.split()),
+            }
+        except Exception as e:
+            st.error(f"Assessment failed: {e}")
+
+report = st.session_state.get("report")
+
+# ───────────────────────────── empty state ─────────────────────────────
+if not report:
+    html_block(sec("02", "How it works"))
+    c1, c2, c3 = st.columns(3, gap="large")
+    for col, no, t, d in [
+        (c1, "i", "Verify", "Structure, testability, metrics, consistency and delivery readiness, checked against what the text actually says."),
+        (c2, "ii", "Validate", "Problem clarity, customer fit, business value and a realistic path to execution."),
+        (c3, "iii", "Fix", "Findings ranked by severity, each with evidence and ready-to-paste replacement wording."),
+    ]:
+        with col:
+            html_block(f'<div class="step"><div class="no">{no}</div><b>{t}</b><span>{d}</span></div>')
+    html_block('<div class="foot">PRISM · Verification and validation for product documents</div>')
+    st.stop()
+
+# ───────────────────────────── 02 · results ─────────────────────────────
+overall = fnum(report.get("overall_score"))
+verif = fnum(report.get("verification_score"))
+valid = fnum(report.get("validation_score"))
+scores = report.get("dimension_scores") or {}
+findings = sorted(
+    report.get("findings") or [], key=lambda f: SEV_ORDER.get(str(f.get("severity", "")).lower(), 9)
+)
+counts = {s: sum(1 for f in findings if str(f.get("severity", "")).lower() == s) for s in SEV_ORDER}
+vc = score_color(overall)
+meta = st.session_state.get("meta") or {}
+note = f"Reviewed with {meta.get('provider', '')} · {meta.get('model', '')} · {meta.get('words', '')} words" if meta else ""
+
+html_block(sec("02", "Assessment", note))
+
+html_block(
+    f'<div class="verdict" style="--c:{vc}">',
+    f'<div class="vscore"><div class="big">{overall:.2f}<small>/ 5</small></div>{pill(grade_word(overall), vc)}</div>',
+    '<div class="vtext"><div class="eyebrow">Readiness verdict</div>',
+    f'<div class="vh">{esc(report.get("readiness_verdict", "Assessment"))}</div>',
+    f'<p>{esc(report.get("executive_summary", ""))}</p>{scale_html(overall)}</div></div>',
+)
+
+blocking = counts["critical"] + counts["high"]
+html_block(
+    '<div class="kpis">',
+    kpi("Verification", f"{verif:.2f}", "Is it well built?", score_color(verif), segs(verif, score_color(verif))),
+    kpi("Validation", f"{valid:.2f}", "Is it the right thing?", score_color(valid), segs(valid, score_color(valid))),
+    kpi("Blocking issues", str(blocking), "critical + high", BAD if counts["critical"] else WARN if counts["high"] else GOOD),
+    kpi("Total findings", str(len(findings)), "all severities"),
+    "</div>",
+)
+html_block(
+    '<div class="sevline">'
+    + "".join(pill(f"{counts[s]} {s}", SEV_COLOR[s]) for s in SEV_ORDER)
+    + "</div>"
+)
+
+t_over, t_scores, t_sections, t_map, t_find, t_export = st.tabs(
+    ["Summary", "Scorecard", "Sections", "Feature map", "Findings", "Export"]
+)
+
+with t_over:
+    left, right = st.columns(2, gap="large")
+    with left:
+        html_block(panel("Top priorities", ilist(report.get("top_priorities"), "num")))
+        html_block(panel("Quick wins", ilist(report.get("quick_wins"), "chk")))
+    with right:
+        html_block(panel("Strengths", ilist(report.get("strengths"), "dot")))
+        html_block(panel("Assumptions & unknowns", ilist(report.get("assumptions_and_unknowns"), "qm")))
+
+with t_scores:
+    a, b = st.columns([1.15, 1], gap="large")
+    with a:
+        html_block(score_group("Verification", "Is the PRD well built?", VERIFICATION_KEYS, scores))
+        html_block(score_group("Validation", "Is it the right thing to build?", VALIDATION_KEYS, scores))
+    with b:
+        html_block(
+            panel(
+                "Shape of the PRD",
+                radar_svg(scores) + f'<div class="meta" style="text-align:center">Dashed line marks the ready threshold ({READY_MIN}).</div>',
+            )
+        )
+    scan = report.get("deterministic_scan") or {}
+    if scan:
+        unmatched = "".join(f'<span class="chip">{esc(x)}</span>' for x in scan.get("potentially_unmatched_headings") or []) or '<span class="meta">None</span>'
+        vague = "".join(f'<span class="chip">{esc(x)}</span>' for x in scan.get("vague_terms_detected") or []) or '<span class="meta">None</span>'
+        html_block(
+            panel(
+                "Automated scan (hints only)",
+                f'<div class="lbl">Word count</div><div class="txt" style="margin-bottom:12px">{esc(scan.get("word_count"))}</div>'
+                f'<div class="lbl">Headings not matched literally</div><div style="margin-bottom:10px">{unmatched}</div>'
+                f'<div class="lbl">Vague terms detected</div><div>{vague}</div>',
+            )
+        )
+
+with t_sections:
+    rows = report.get("section_checklist") or []
+    stat = lambda s: sum(1 for r in rows if str(r.get("status", "")).lower() == s)
+    html_block(
+        '<div class="kpis k3">',
+        kpi("Present", str(stat("present")), "fully covered", GOOD),
+        kpi("Partial", str(stat("partial")), "needs detail", WARN),
+        kpi("Missing", str(stat("missing")), "not found", BAD),
+        "</div>",
+    )
+    html_block(
+        table(
+            ["Section", "Status", "Comment"],
+            [[f"<b>{esc(r.get('section'))}</b>", status_pill(r.get("status", "")), esc(r.get("comment"))] for r in rows],
+        )
+    )
+
+with t_map:
+    html_block(
+        table(
+            ["Feature", "User pain", "Business objective", "Fit", "Rationale"],
+            [
+                [
+                    f"<b>{esc(r.get('feature'))}</b>",
+                    esc(r.get("user_pain")),
+                    esc(r.get("business_objective")),
+                    align_pill(r.get("assessment", "")),
+                    esc(r.get("rationale")),
+                ]
+                for r in (report.get("feature_value_map") or [])
+            ],
+        )
+    )
+
+with t_find:
+    if not findings:
+        st.success("No major findings returned. Review the assumptions and unknowns before sign-off.")
+    else:
+        pick = st.radio(
+            "Severity",
+            ["All"] + [s.title() for s in SEV_ORDER],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        shown = [f for f in findings if pick == "All" or str(f.get("severity", "")).lower() == pick.lower()]
+        if shown:
+            html_block("".join(finding_html(f) for f in shown))
+        else:
+            st.info(f"No {pick.lower()} findings.")
+
+with t_export:
+    html_block(
+        panel(
+            "Take the review with you",
+            '<div class="txt" style="margin-bottom:4px">Markdown is readable and easy to attach to a ticket or doc. JSON keeps every field for further processing.</div>',
+        )
+    )
+    d1, d2 = st.columns(2)
+    with d1:
+        st.download_button(
+            "Download report (Markdown)",
+            build_markdown_report(report),
+            file_name="prd_assessment_report.md",
+            mime="text/markdown",
+        )
+    with d2:
+        st.download_button(
+            "Download report (JSON)",
+            json.dumps(report, indent=2),
+            file_name="prd_assessment_report.json",
+            mime="application/json",
+        )
+    with st.expander("Preview Markdown"):
+        st.code(build_markdown_report(report), language="markdown")
+
+html_block('<div class="foot">PRISM · Verification and validation for product documents</div>')
